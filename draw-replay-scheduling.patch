@@ -1,0 +1,14 @@
+diff --git a/tests/graphics/list-draw-replay/CMakeLists.txt b/tests/graphics/list-draw-replay/CMakeLists.txt
+index 17be1772c34bd1b355ae5441308c7ac2a5e88c81..d79b2003cf37f6be871337eb5f7b1ca809845e6c 100644
+--- a/tests/graphics/list-draw-replay/CMakeLists.txt
++++ b/tests/graphics/list-draw-replay/CMakeLists.txt
+@@ -199,4 +199,9 @@ if(TARGET rebind9-d3d12-xs AND REBIND9_DXC_EXECUTABLE AND REBIND9_PROVIDER_SHADE
+                 PROPERTIES RUN_SERIAL TRUE SKIP_REGULAR_EXPRESSION "hardware adapter unavailable")
+         endif()
+     endif()
++
++    # Reserve the caller's mutex slot before CTest starts any wrapper's child deadline.
++    get_property(draw_replay_mutex_tests DIRECTORY PROPERTY TESTS)
++    list(REMOVE_ITEM draw_replay_mutex_tests graphics-placed-texture-native-retirement)
++    set_property(TEST ${draw_replay_mutex_tests} APPEND PROPERTY RESOURCE_LOCK rebind9-list-draw-replay)
+ endif()

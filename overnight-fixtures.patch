@@ -1,0 +1,1183 @@
+diff --git a/doc/input.md b/doc/input.md
+index b962e6ddac9efeeaea1dd2d7017fcdc8df0f524c..2a5538ea0de6da3e00d8fdc6c8bfbb6c290097ca 100644
+--- a/doc/input.md
++++ b/doc/input.md
+@@ -78,7 +78,7 @@ Configure with `-DREBIND9_TRACE_GAMEINPUT=ON` to enable entry and outcome record
+ 
+ Each line gives the process ID, thread ID, API and either entry fields or the result. Pointer fields report presence. The log omits key values, controller state, device IDs, paths and guest buffers. Internal calls to the same COM methods can produce nested pairs. An unmatched entry identifies a call without a recorded return; the trace alone cannot establish the cause.
+ 
+-Build `rebind9-test-input-provider-trace` and run `ctest --test-dir build -C Release -R "^input-provider-trace$" --output-on-failure`. The original caller exercises all 70 labels, including null factory output, an empty keyboard reading and unsupported raw I/O. It checks HRESULTs, outputs, Win32 last error and CRT errno. The enabled test pairs records for the caller's process and thread. The default build verifies an empty precreated file stays empty.
++Build `rebind9-test-input-provider-trace` and run `ctest --test-dir build -C Release -R "^input-provider-trace$" --output-on-failure`. The original caller exercises all 70 labels, including null factory output, an empty keyboard reading and unsupported raw I/O. It checks HRESULTs, outputs, Win32 last error and CRT errno. The enabled test checks the caller process ID, pairs records independently on each thread, and requires a watcher-thread Release pair after explicit shutdown. A synthetic interleaving checks that a return on the wrong thread is rejected. The default build verifies an empty precreated file stays empty.
+ 
+ ### Input behavior
+ 
+diff --git a/doc/profiling.md b/doc/profiling.md
+index 8e4da1350792862b28761503aeec00d2a42cadba..0137101ad6a37d009628dc4d478be63b1e8bd02a 100644
+--- a/doc/profiling.md
++++ b/doc/profiling.md
+@@ -240,6 +240,8 @@ Limits. Point observations: a share carries the usual sampling error, and the K-
+ 
+ A capture stops a thread that the guest needs, so `sampler_guard.hpp` bounds the off-CPU, running-thread and hot-thread samplers and the frame-ring poller in the same way.
+ 
++The `zones-handles` retirement check waits for two hot-thread rankings after it closes the fixture thread handles. Its 22 s deadline allows two capped 10 s cooldowns plus rank and poll time. A missing retirement sample fails and prints `retired=absent dead=absent`. The same test checks two rankings delayed by 8.8 s and a deadline with only one ranking. A fixture clock advances both cases without suspending a thread for either duration. The CTest timeout remains 60 s.
++
+ - **Window.** Between `SuspendThread` and `ResumeThread` a sampler reads the context, at most 4 KiB of stack and up to four wait handles. `SuspendThread` only queues the suspend; `GetThreadContext` waits until the target has stopped. When either call takes over 1 ms the target is resumed at once, without the stack read.
+ - **Backoff.** A window over 1 ms in total counts `slow_suspend`, and the target is skipped for the next 8 ticks of that sampler, doubling up to 128 while its captures stay slow. One quick capture ends the backoff.
+ - **Budget.** A sampler may use 1 ms of suspended time per tick and 8 ms per second. A longer capture is a debt that the next ticks pay. Role targets start at a different thread each tick and hot targets continue where the last tick stopped, so a spent budget does not always skip the same thread.
+diff --git a/doc/storage.md b/doc/storage.md
+index 3ac38374e4875c4d8bb4be639e1ccc557df092ea..2d6704ec26b2f190dfe2858144356d98f24cddaf 100644
+--- a/doc/storage.md
++++ b/doc/storage.md
+@@ -209,7 +209,7 @@ ctest --test-dir build -C Debug -R "^storage-" --output-on-failure --no-tests=er
+ 
+ For one offline ticket, precreate an empty `rebind9-diagnostics/storage-stream.txt` beside the staged XCRDAPI DLL. Use a private diagnostics-writable session such as `play --offline-trace` or `play --offline-observe`. The profiler checks for this ordinary file at its first storage operation and appends only if it can open the file. Leaving it absent disables measurement. The provider requires no extra build option or profiler connection. Keep the receipt with the ticket and start each capture with an empty file.
+ 
+-Each line is a cumulative snapshot with PID and Windows uptime in milliseconds. The provider writes the first observed delivery, completed submit counts of 1, 2, 4, 8 and subsequent powers of two, and a final snapshot on orderly shutdown when available. Each loaded provider instance emits at most 66 lines. Forced stops can leave only the earlier snapshots. Snapshot text is formatted under the profile lock but written after releasing it. The first-delivery line is written by the submit that retired that delivery, at its end, so a slow or stalled sink never delays read completion; it keeps the counters from the moment of delivery. The range summary and rows are written under a separate writer lock that read completion never takes. `storage-profile-snapshot-defer` checks that completing a read writes nothing. The summary contains scalar aggregates and omits file names, offsets and buffer contents.
++Each line is a cumulative snapshot with PID and Windows uptime in milliseconds. The provider writes the first observed delivery, completed submit counts of 1, 2, 4, 8 and subsequent powers of two, and a final snapshot on orderly shutdown when available. Each loaded provider instance emits at most 66 lines. Forced stops can leave only the earlier snapshots. Snapshot text is formatted under the profile lock but written after releasing it. The first-delivery line is written by the submit that retired that delivery, at its end, so a slow or stalled sink never delays read completion; it keeps the counters from the moment of delivery. The range summary and rows are written under a separate writer lock that read completion never takes. `storage-profile-snapshot-defer` checks that completing a read writes nothing. Its executable has a dedicated output directory so its adjacent sink stays private during parallel CTest runs. The summary contains scalar aggregates and omits file names, offsets and buffer contents.
+ 
+ - `loading=1` means at least one queued request successfully delivered nonzero bytes to CPU memory. Opening a file, accepting a request, or reading bytes for a failed request leaves the loading flag unchanged.
+ - `storage_open` counts opens attempted by the Storage file object. `native_open` counts calls to the existing routed `CreateFileW`, including denied opens. The corresponding `_ok` fields count successful opens. Ordinary Win32 `ReadFile` on a returned or duplicated native handle bypasses the provider. The `read open=` rows described under the native trace section show native `ReadFile` delivery when that trace build is used. Native open counters alone give no evidence of read delivery.
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 0ef632cce08c45fc44026b71286e052cd83eeeb4..c6769684d24988ac6b9f0a13a91b120966808ee4 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -19,3 +19,11 @@ foreach(source IN LISTS cases)
+     file(MAKE_DIRECTORY "${workdir}")
+     add_test(NAME "${name}" COMMAND "${target}" WORKING_DIRECTORY "${workdir}")
+ endforeach()
++
++if(TARGET rebind9-test-graphics-frame-stats)
++    target_link_libraries(rebind9-test-graphics-frame-stats PRIVATE rebind9-zone)
++endif()
++
++if(TARGET rebind9-test-graphics-window-title)
++    target_link_libraries(rebind9-test-graphics-window-title PRIVATE rebind9-zone)
++endif()
+diff --git a/tests/graphics/buffer-copy/CMakeLists.txt b/tests/graphics/buffer-copy/CMakeLists.txt
+index 950acbffb20da1e1a6876f24855933e891122b7a..2bda1cd1ff9d8522657d0547519b3d39728bc6a2 100644
+--- a/tests/graphics/buffer-copy/CMakeLists.txt
++++ b/tests/graphics/buffer-copy/CMakeLists.txt
+@@ -2,7 +2,7 @@
+ if(TARGET rebind9-graphics AND REBIND9_EXPERIMENTAL_MSAA_PLACEMENT AND NOT "${REBIND9_EXPERIMENTAL_LIST_IID}" STREQUAL "")
+     add_executable(rebind9-test-buffer-copy test.cpp)
+     target_include_directories(rebind9-test-buffer-copy PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-buffer-copy PRIVATE rebind9-graphics d3d12 d3dcompiler)
++    target_link_libraries(rebind9-test-buffer-copy PRIVATE rebind9-graphics rebind9-zone d3d12 d3dcompiler)
+     foreach(adapter warp hardware)
+         add_test(NAME graphics-buffer-copy-${adapter} COMMAND rebind9-test-buffer-copy --${adapter})
+         set_tests_properties(graphics-buffer-copy-${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+diff --git a/tests/graphics/compute-dispatch/CMakeLists.txt b/tests/graphics/compute-dispatch/CMakeLists.txt
+index adcad8f196b13cecd08b3bf1d3fc912773e639b6..c9d85776609ef20b244884f164f4b206b9b13e28 100644
+--- a/tests/graphics/compute-dispatch/CMakeLists.txt
++++ b/tests/graphics/compute-dispatch/CMakeLists.txt
+@@ -20,7 +20,7 @@ if(TARGET rebind9-graphics AND TARGET rebind9-shader-container AND REBIND9_DXC_E
+         endforeach()
+     endif()
+     target_include_directories(rebind9-test-compute-dispatch PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-compute-dispatch PRIVATE rebind9-graphics rebind9-shader-container rebind9-graphics-ring-reader d3d12 d3dcompiler)
++    target_link_libraries(rebind9-test-compute-dispatch PRIVATE rebind9-graphics rebind9-shader-container rebind9-graphics-ring-reader d3d12 d3dcompiler rebind9-zone)
+     if(REBIND9_TRACE_GRAPHICS_STARTUP) # the test flushes the provider trace buffer before it reads graphics.txt in-process
+         target_compile_definitions(rebind9-test-compute-dispatch PRIVATE REBIND9_TRACE_PROVIDER)
+         target_link_libraries(rebind9-test-compute-dispatch PRIVATE rebind9-provider-trace)
+diff --git a/tests/graphics/compute-output-budget/CMakeLists.txt b/tests/graphics/compute-output-budget/CMakeLists.txt
+index 17682e35ae823a4b51dd7f05c4ad5d5e451a41e3..b2717b266043e8a1cdd5888687a8c233cebdd767 100644
+--- a/tests/graphics/compute-output-budget/CMakeLists.txt
++++ b/tests/graphics/compute-output-budget/CMakeLists.txt
+@@ -1,7 +1,7 @@
+ if(TARGET rebind9-graphics AND WIN32)
+     add_executable(rebind9-test-compute-output-budget test.cpp)
+     target_include_directories(rebind9-test-compute-output-budget PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-compute-output-budget PRIVATE rebind9-graphics d3d12 dxgi)
++    target_link_libraries(rebind9-test-compute-output-budget PRIVATE rebind9-graphics rebind9-zone d3d12 dxgi)
+     foreach(mode IN ITEMS bounded off zero raised)
+         rebind9_isolated_test(graphics-compute-output-budget-${mode} rebind9-test-compute-output-budget
+             ARGS ${mode} PROPERTIES TIMEOUT 30)
+diff --git a/tests/graphics/configure-virtual-memory/trace.cmake b/tests/graphics/configure-virtual-memory/trace.cmake
+index fec9239ba44cfc265eca3efa400bd31dea8d6fd1..6cb3ee037d0f0a73f97e1d12fe28f5a8e57792d7 100644
+--- a/tests/graphics/configure-virtual-memory/trace.cmake
++++ b/tests/graphics/configure-virtual-memory/trace.cmake
+@@ -55,8 +55,12 @@ check_pairs("${CALLER}" D3D12ConfigureVirtualMemoryX
+     "enter config=1${mode}" "returning=0x80004001")
+ set(factory_success)
+ if(NOT "${DEVICE_REVISION}" STREQUAL "")
++    include("${CMAKE_CURRENT_LIST_DIR}/../factory-capability-rows.cmake")
++    list(TRANSFORM factory_capability_rows REPLACE "^([^ ]+) " "\\1|")
++    set(factory_pair "D3D12XboxCreateDevice|enter adapter=0 config=1 output=1"
++        ${factory_capability_rows} "D3D12XboxCreateDevice|returning=0x00000000")
+     foreach(branch IN ITEMS plain optional)
+-        list(APPEND factory_success "D3D12XboxCreateDevice|enter adapter=0 config=1 output=1" "returning=0x00000000")
++        list(APPEND factory_success ${factory_pair})
+         if(branch STREQUAL "optional")
+             list(APPEND factory_success "Device[.]slot49|enter selector=5 value=1" "returning=0x80004001")
+         endif()
+@@ -69,7 +73,7 @@ if(NOT "${DEVICE_REVISION}" STREQUAL "")
+             "enter descriptor=1 output=1" "returning=0x00000000"
+             "enter descriptor=1 output=1" "returning=0x00000000"
+             "enter descriptor=1 output=1" "returning=0x80004001"
+-            "D3D12XboxCreateDevice|enter adapter=0 config=1 output=1" "returning=0x00000000"
++            ${factory_pair}
+             "Device[.]slot36|enter initial=0 flags=1 output=1" "returning=0x00000000")
+     endforeach()
+     list(APPEND factory_success "D3D12XboxCreateDevice|enter adapter=0 config=0 output=1" "returning=0x80004001"
+diff --git a/tests/graphics/factory-capability-rows.cmake b/tests/graphics/factory-capability-rows.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..5758846e17c86072b320e4be1f986c28212c6433
+--- /dev/null
++++ b/tests/graphics/factory-capability-rows.cmake
+@@ -0,0 +1,4 @@
++set(factory_capability_rows
++    "Device[.]typed-atomic sm66=[01] int64=[01] typed64=[01] enabled=[01]"
++    "Device[.]compute_dpp wave_ops=[01] sm66=[01] lane_min=[0-9]+ lane_max=[0-9]+ variant=(portable|native32|native64)"
++    "Native[.]as-view-capability variant=(refused|registered-or-null|registered) reason=(as-view-unsupported|as-view-unsupported-backend|hardware-null-as)")
+diff --git a/tests/graphics/guest-writes/CMakeLists.txt b/tests/graphics/guest-writes/CMakeLists.txt
+index b3b7ced43167554aac93c752c884c765dd7a3e83..54fdad226b575a831f06975c8a6b9263c25d1562 100644
+--- a/tests/graphics/guest-writes/CMakeLists.txt
++++ b/tests/graphics/guest-writes/CMakeLists.txt
+@@ -3,7 +3,7 @@
+ if(TARGET rebind9-graphics AND REBIND9_EXPERIMENTAL_MSAA_PLACEMENT AND NOT "${REBIND9_EXPERIMENTAL_LIST_IID}" STREQUAL "")
+     add_executable(rebind9-test-guest-writes test.cpp)
+     target_include_directories(rebind9-test-guest-writes PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-guest-writes PRIVATE rebind9-graphics d3d12 d3dcompiler)
++    target_link_libraries(rebind9-test-guest-writes PRIVATE rebind9-graphics d3d12 d3dcompiler rebind9-zone)
+     foreach(adapter warp hardware)
+         foreach(mode off ring stale copies values)
+             add_test(NAME graphics-guest-writes-${mode}-${adapter}
+diff --git a/tests/graphics/lazy-textures/CMakeLists.txt b/tests/graphics/lazy-textures/CMakeLists.txt
+index 2daa78979e0f10fe83cff8e1e82d995011286d49..12edf95e8d75350123d5fb7108cc54f0cc8d9ee2 100644
+--- a/tests/graphics/lazy-textures/CMakeLists.txt
++++ b/tests/graphics/lazy-textures/CMakeLists.txt
+@@ -3,7 +3,7 @@
+ if(TARGET rebind9-graphics)
+     add_executable(rebind9-test-lazy-textures test.cpp)
+     target_include_directories(rebind9-test-lazy-textures PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-lazy-textures PRIVATE rebind9-graphics d3d12 d3dcompiler dxguid)
++    target_link_libraries(rebind9-test-lazy-textures PRIVATE rebind9-graphics d3d12 d3dcompiler dxguid rebind9-zone)
+     foreach(adapter warp hardware)
+         foreach(mode lazy legacy eager both pressure dead no-degrade oom held layouts)
+             rebind9_isolated_test(graphics-lazy-textures-${mode}-${adapter} rebind9-test-lazy-textures
+diff --git a/tests/graphics/list-draw-replay/caller.cpp b/tests/graphics/list-draw-replay/caller.cpp
+index 245fbcc9d412d15f342e747954a075add17ec9c8..9abfb8978f2ab3db776ac20d0c42c253baeab63f 100644
+--- a/tests/graphics/list-draw-replay/caller.cpp
++++ b/tests/graphics/list-draw-replay/caller.cpp
+@@ -801,18 +801,18 @@ int secondary_tables(Fixture& f, ID3D12Device& native, ID3D12Resource& target, U
+         Object pair;
+         CHECK(f.pipeline(pair, {.formats = {rgba}}, console_vertex(), graphics_pair::build_stage(0, code)) == S_OK, 5602);
+         const auto bound = retain_translated_pipeline(pair.value);
+-        CHECK(bound && bound->pixel_table_sgpr == (odd_first ? 9 : 8) &&
+-              std::any_of(bound->pixel_buffer_slots.begin(), bound->pixel_buffer_slots.end(), [&](const auto& b) {
+-                  return b.base_sgpr == (odd_first ? 8 : 9) && b.table_offset == secondary_offset;
+-              }), 5603);
++        CHECK(bound && bound->pixel_table_sgpr == (odd_first ? 9 : 8), 5603);
++        const auto& slots = bound->pixel_buffer_slots;
++        const auto secondary = std::find_if(slots.begin(), slots.end(), [&](const auto& entry) {
++            return entry.base_sgpr == (odd_first ? 8 : 9) && entry.table_offset == secondary_offset;
++        });
++        CHECK(secondary != slots.end() && secondary->descriptor_base == PixelDescriptorBase::secondary_table &&
++              !secondary->secondary_table_candidate, 5603);
+         CHECK(draw_regions(pair.value, odd_first ? 0 : 1, primary.data(), "unresolved-pixel-buffer"), 5604);
+         CHECK(regions(0xffffffffu, 0xff00ff00u), 5605);
+         if (!odd_first) {
+             // Supply shader metadata at the provider boundary while exercising the same translated stage and register/offset pair.
+-            auto& slots = const_cast<TranslatedPipeline&>(*bound).pixel_buffer_slots;
+-            auto& slot = *std::find_if(slots.begin(), slots.end(), [&](const auto& entry) {
+-                return entry.base_sgpr == 9 && entry.table_offset == secondary_offset;
+-            });
++            auto& slot = const_cast<TranslatedBufferSlot&>(*secondary);
+             slot.secondary_table_candidate = false;
+             slot.descriptor_base = PixelDescriptorBase::secondary_table;
+             CHECK(draw_regions(pair.value, 1, primary.data(), "unresolved-pixel-buffer") && regions(0xffffffffu, 0xff00ff00u), 5615);
+@@ -844,15 +844,15 @@ int secondary_tables(Fixture& f, ID3D12Device& native, ID3D12Resource& target, U
+     static_cast<UINT*>(pages[1].get())[secondary_offset / 4 + 3] = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(1, 0, 2, 3);
+     Object image;
+     CHECK(f.pipeline(image, {.formats = {rgba}}, console_vertex(), graphics_pair::build_stage(0, code)) == S_OK, 5608);
+-    CHECK(draw_regions(image.value, 1, reinterpret_cast<const void*>(view_start), "image-table-unset"), 5609);
+-    CHECK(regions(0xff0000ffu, 0xff00ff00u), 5610);
+     const auto bound = retain_translated_pipeline(image.value);
+-    CHECK(bound, 5618);
++    CHECK(bound && bound->pixel_table_sgpr == 8, 5618);
+     auto& slots = const_cast<TranslatedPipeline&>(*bound).image_slots;
+     const auto slot = std::find_if(slots.begin(), slots.end(), [&](const auto& entry) {
+         return entry.base_sgpr == 9 && entry.table_offset == secondary_offset;
+     });
+-    CHECK(slot != slots.end(), 5619);
++    CHECK(slot != slots.end() && slot->descriptor_base == PixelDescriptorBase::secondary_table && !slot->secondary_table_candidate, 5619);
++    CHECK(draw_regions(image.value, 1, reinterpret_cast<const void*>(view_start), "image-table-unset"), 5609);
++    CHECK(regions(0xff0000ffu, 0xff00ff00u), 5610);
+     slot->secondary_table_candidate = false;
+     slot->descriptor_base = PixelDescriptorBase::secondary_table;
+     CHECK(draw_regions(image.value, 1, reinterpret_cast<const void*>(view_start), "image-table-unset") &&
+@@ -868,13 +868,18 @@ int secondary_tables(Fixture& f, ID3D12Device& native, ID3D12Resource& target, U
+     slot->secondary_table_candidate = true;
+     CHECK(draw_regions(image.value, 1, reinterpret_cast<const void*>(view_start), "image-table-unset"), 5613);
+     CHECK(regions(0xff00ff00u, 0xff00ff00u), 5614);
+-    CHECK(stats(&S::secondary_table_full_resolutions) - full == 14 &&
+-          stats(&S::secondary_table_truncation_avoided) - avoided == 14 &&
+-          stats(&S::secondary_table_ambiguous_full) - ambiguous_full == 6 &&
+-          stats(&S::secondary_table_ambiguous_low) - ambiguous_low == 2, 5611);
+-    CHECK(stats(&S::descriptor_base_explicit_resolutions) - explicit_resolutions == 10 &&
+-          stats(&S::descriptor_base_heuristic_fallbacks) - heuristic_fallbacks == 15 &&
+-          stats(&S::descriptor_base_ambiguities) - ambiguities == 8, 5623);
++    const auto full_delta = stats(&S::secondary_table_full_resolutions) - full;
++    const auto avoided_delta = stats(&S::secondary_table_truncation_avoided) - avoided;
++    const auto ambiguous_full_delta = stats(&S::secondary_table_ambiguous_full) - ambiguous_full;
++    const auto ambiguous_low_delta = stats(&S::secondary_table_ambiguous_low) - ambiguous_low;
++    const auto explicit_delta = stats(&S::descriptor_base_explicit_resolutions) - explicit_resolutions;
++    const auto heuristic_delta = stats(&S::descriptor_base_heuristic_fallbacks) - heuristic_fallbacks;
++    const auto ambiguities_delta = stats(&S::descriptor_base_ambiguities) - ambiguities;
++    std::printf("secondary table deltas: full=%llu avoided=%llu ambiguous_full=%llu ambiguous_low=%llu "
++                "explicit=%llu heuristic=%llu ambiguities=%llu\n",
++                full_delta, avoided_delta, ambiguous_full_delta, ambiguous_low_delta, explicit_delta, heuristic_delta, ambiguities_delta);
++    CHECK(full_delta == 14 && avoided_delta == 14 && ambiguous_full_delta == 2 && ambiguous_low_delta == 2, 5611);
++    CHECK(explicit_delta == 16 && heuristic_delta == 6 && ambiguities_delta == 4, 5623);
+     return 0;
+ }
+ 
+diff --git a/tests/graphics/list-draw-replay/pending.cmake b/tests/graphics/list-draw-replay/pending.cmake
+index 9eed62eb32c98f9bb9e0e0dfe48025a6288da245..974e659b8493cf7548bdb71699795223b6cf94b6 100644
+--- a/tests/graphics/list-draw-replay/pending.cmake
++++ b/tests/graphics/list-draw-replay/pending.cmake
+@@ -130,10 +130,10 @@ endif()
+ if(MODE MATCHES "^secondary-table")
+     if(TRACE)
+         file(STRINGS "${stage}/rebind9-diagnostics/graphics.txt" rows REGEX "List[.]slot36[.]secondary-table ")
+-        if(NOT rows MATCHES "kind=buffer sgpr=9 parameter=1 offset=0x60 full=1[0-9a-f]+ low=[0-9a-f]+ selected=full" OR
+-           NOT rows MATCHES "kind=buffer sgpr=9 parameter=1 offset=0x60 full=1[0-9a-f]+ low=[0-9a-f]+ selected=low" OR
+-           NOT rows MATCHES "kind=image sgpr=9 parameter=1 offset=0x60 full=1[0-9a-f]+ low=[0-9a-f]+ selected=full" OR
+-           NOT rows MATCHES "kind=image sgpr=9 parameter=1 offset=0x60 full=1[0-9a-f]+ low=[0-9a-f]+ selected=low")
++        if(NOT rows MATCHES "kind=buffer sgpr=9 parameter=1 offset=0x60 full=210000060 low=10000060 selected=full" OR
++           NOT rows MATCHES "kind=buffer sgpr=9 parameter=1 offset=0x60 full=110000060 low=10000060 selected=low" OR
++           NOT rows MATCHES "kind=image sgpr=9 parameter=1 offset=0x60 full=210000060 low=10000060 selected=full" OR
++           NOT rows MATCHES "kind=image sgpr=9 parameter=1 offset=0x60 full=110000060 low=10000060 selected=low")
+             message(FATAL_ERROR "Missing secondary table address decisions: ${rows}")
+         endif()
+     endif()
+diff --git a/tests/graphics/ordered-markers/CMakeLists.txt b/tests/graphics/ordered-markers/CMakeLists.txt
+index 411cfc8f969d7c1cfd028644a15e3032f97533dd..7ff4f134f479ed721c8f5eb4cb21ed564c6568c8 100644
+--- a/tests/graphics/ordered-markers/CMakeLists.txt
++++ b/tests/graphics/ordered-markers/CMakeLists.txt
+@@ -7,7 +7,7 @@ if(TARGET rebind9-d3d12-xs AND NOT "${REBIND9_EXPERIMENTAL_DEVICE_REVISION}" STR
+     add_executable(rebind9-test-ordered-markers caller.cpp)
+     target_compile_definitions(rebind9-test-ordered-markers PRIVATE REBIND9_COLOR_ALLOCATION_FLAGS=${color_flags}U)
+     target_include_directories(rebind9-test-ordered-markers PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-ordered-markers PRIVATE rebind9-d3d12-xs rebind9-graphics)
++    target_link_libraries(rebind9-test-ordered-markers PRIVATE rebind9-d3d12-xs rebind9-graphics rebind9-zone)
+     set_target_properties(rebind9-test-ordered-markers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:rebind9-d3d12-xs>")
+     add_test(NAME graphics-ordered-markers COMMAND rebind9-test-ordered-markers)
+     add_test(NAME graphics-ordered-markers-hardware COMMAND rebind9-test-ordered-markers --hardware)
+diff --git a/tests/graphics/plain-texture-placement/CMakeLists.txt b/tests/graphics/plain-texture-placement/CMakeLists.txt
+index c4aca82ff9b3b5b3d9a1d4ae105ca0cd3a593837..6737ae709d34367399b343967996b739499b011d 100644
+--- a/tests/graphics/plain-texture-placement/CMakeLists.txt
++++ b/tests/graphics/plain-texture-placement/CMakeLists.txt
+@@ -28,7 +28,7 @@ if(TARGET rebind9-d3d12-xs AND REBIND9_EXPERIMENTAL_MSAA_PLACEMENT
+     add_executable(rebind9-test-plain-texture-placement-native native.cpp)
+     target_compile_definitions(rebind9-test-plain-texture-placement-native PRIVATE ${plain_texture_definitions})
+     target_include_directories(rebind9-test-plain-texture-placement-native PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-plain-texture-placement-native PRIVATE rebind9-d3d12-xs rebind9-graphics)
++    target_link_libraries(rebind9-test-plain-texture-placement-native PRIVATE rebind9-d3d12-xs rebind9-graphics rebind9-zone)
+     set_target_properties(rebind9-test-plain-texture-placement-native PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:rebind9-d3d12-xs>")
+     add_test(NAME graphics-plain-texture-placement-native COMMAND rebind9-test-plain-texture-placement-native)
+     add_test(NAME graphics-placed-texture-native-oom COMMAND rebind9-test-plain-texture-placement-native --native-create-oom)
+diff --git a/tests/graphics/startup-frame-pacing/trace.cmake b/tests/graphics/startup-frame-pacing/trace.cmake
+index e28842f6275c7a21f424c79950796ee90711de63..6dbe80659d0bc2d06b64fe22be2077febe6aa0d6 100644
+--- a/tests/graphics/startup-frame-pacing/trace.cmake
++++ b/tests/graphics/startup-frame-pacing/trace.cmake
+@@ -19,12 +19,23 @@ if(NOT rc EQUAL 0)
+     message(FATAL_ERROR "Enabled trace caller failed: ${rc}")
+ endif()
+ file(STRINGS "${log}" records)
++include("${CMAKE_CURRENT_LIST_DIR}/../factory-capability-rows.cmake")
+ function(expect api args result)
+-    list(POP_FRONT records entry exit)
++    list(POP_FRONT records entry)
+     if(NOT entry MATCHES "^(pid=[0-9]+ tid=[0-9]+) ${api} enter${args}$")
+         message(FATAL_ERROR "Unexpected entry: ${entry}")
+     endif()
+-    if(NOT exit MATCHES "^${CMAKE_MATCH_1} ${api} returning=${result}${ARGN}$")
++    set(prefix "${CMAKE_MATCH_1}")
++    if(api STREQUAL "D3D12XboxCreateDevice" AND result STREQUAL "0x00000000")
++        foreach(capability IN LISTS factory_capability_rows)
++            list(POP_FRONT records row)
++            if(NOT row MATCHES "^${prefix} ${capability}$")
++                message(FATAL_ERROR "Unexpected factory capability receipt: ${row}")
++            endif()
++        endforeach()
++    endif()
++    list(POP_FRONT records exit)
++    if(NOT exit MATCHES "^${prefix} ${api} returning=${result}${ARGN}$")
+         message(FATAL_ERROR "Unexpected outcome: ${exit}")
+     endif()
+     set(records "${records}" PARENT_SCOPE)
+diff --git a/tests/graphics/wait-chain/CMakeLists.txt b/tests/graphics/wait-chain/CMakeLists.txt
+index 62b04130ba669c49b7f3d8fecbfd7a1b80eac7d3..b621becc02a7ab6318578f531971c3c020b86625 100644
+--- a/tests/graphics/wait-chain/CMakeLists.txt
++++ b/tests/graphics/wait-chain/CMakeLists.txt
+@@ -1,7 +1,7 @@
+ if(TARGET rebind9-graphics AND TARGET rebind9-xmem AND TARGET rebind9-xcrdapi AND
+    NOT "${REBIND9_EXPERIMENTAL_DEVICE_REVISION}" STREQUAL "")
+     add_executable(rebind9-test-wait-chain caller.cpp)
+-    target_link_libraries(rebind9-test-wait-chain PRIVATE rebind9-graphics rebind9-xmem rebind9-xcrdapi)
++    target_link_libraries(rebind9-test-wait-chain PRIVATE rebind9-graphics rebind9-xmem rebind9-xcrdapi rebind9-zone)
+     set(modes warp hardware unarmed rotate)
+     if(REBIND9_TRACE_MEMORY)
+         list(APPEND modes lean-warp lean-hardware)
+diff --git a/tests/input/provider-trace/caller.cpp b/tests/input/provider-trace/caller.cpp
+index 58c82c74ba8a4e006cd9d8c42e353b65cb94de41..8333ac68feee2f820f48f2057d695f7b12a91778 100644
+--- a/tests/input/provider-trace/caller.cpp
++++ b/tests/input/provider-trace/caller.cpp
+@@ -123,5 +123,7 @@ int main() {
+         || !check_reading(reading.Get())) return 3;
+     ComPtr<IGameInputDevice> device;
+     reading->GetDevice(&device);
+-    return device && check_device(device.Get()) ? 0 : 4;
++    const bool device_ok = device && check_device(device.Get());
++    host.shutdown(true);
++    return device_ok ? 0 : 4;
+ }
+diff --git a/tests/input/provider-trace/check.cmake b/tests/input/provider-trace/check.cmake
+index 2306ab0cb7c55ac22db5e6c6aaba614c7a504a55..7c8b6d46bdc9754b8cdfaf1021b8e713daf96579 100644
+--- a/tests/input/provider-trace/check.cmake
++++ b/tests/input/provider-trace/check.cmake
+@@ -1,4 +1,78 @@
+ cmake_minimum_required(VERSION 3.20)
++
++function(check_records pid caller_tid)
++    set(threads "")
++    set(apis "")
++    set(watcher_release FALSE)
++    foreach(record IN LISTS records)
++        if(record MATCHES "PRIVATE-TRACE-CANARY")
++            message(FATAL_ERROR "Trace includes filtered input")
++        endif()
++        if(NOT record MATCHES "^${pid} tid=([1-9][0-9]*) ([A-Za-z0-9:]+) (.*)$")
++            message(FATAL_ERROR "Invalid correlation or field in '${record}'")
++        endif()
++        set(tid "${CMAKE_MATCH_1}")
++        set(api "${CMAKE_MATCH_2}")
++        set(detail "${CMAKE_MATCH_3}")
++        list(APPEND threads "${tid}")
++        if(api MATCHES "^(tick|callback|poll|script)$")
++            # Documented host rows (doc/input.md): words and key=number/hex/word fields only, so no path text.
++            if(NOT detail MATCHES "^[a-z_]+(=[0-9a-z]+)?( [a-z_]+(=[0-9a-z]+)?)*$")
++                message(FATAL_ERROR "Unexpected host row '${record}'")
++            endif()
++        elseif(detail MATCHES "^enter( [a-zA-Z_]+=[0-9]+)*$")
++            list(APPEND stack_${tid} "${api}")
++            if(tid STREQUAL caller_tid)
++                list(APPEND apis "${api}")
++            endif()
++        elseif(detail MATCHES "^returning=(0x[0-9a-f]+|[0-9]+|void)$" OR detail MATCHES "^returning_nonnull=[01]$")
++            if(stack_${tid})
++                list(POP_BACK stack_${tid} entry)
++            else()
++                set(entry "")
++            endif()
++            if(NOT entry STREQUAL api)
++                set(error "Unpaired outcome '${record}'" PARENT_SCOPE)
++                return()
++            endif()
++            if(NOT tid STREQUAL caller_tid AND api STREQUAL "IGameInput::Release")
++                set(watcher_release TRUE)
++            endif()
++        else()
++            message(FATAL_ERROR "Unexpected GameInput trace '${record}'")
++        endif()
++    endforeach()
++    list(REMOVE_DUPLICATES threads)
++    foreach(tid IN LISTS threads)
++        if(stack_${tid})
++            set(error "Open calls on thread ${tid}: ${stack_${tid}}" PARENT_SCOPE)
++            return()
++        endif()
++    endforeach()
++    set(error "" PARENT_SCOPE)
++    set(apis "${apis}" PARENT_SCOPE)
++    set(watcher_release "${watcher_release}" PARENT_SCOPE)
++endfunction()
++
++function(check_interleaving)
++    set(records
++        "pid=1 tid=2 GameInputCreate enter has_out=1"
++        "pid=1 tid=3 IGameInput::Release enter"
++        "pid=1 tid=2 GameInputCreate returning=0x00000000"
++        "pid=1 tid=3 IGameInput::Release returning=0")
++    check_records("pid=1" 2)
++    if(error OR NOT watcher_release OR NOT apis STREQUAL "GameInputCreate")
++        message(FATAL_ERROR "Valid interleaving failed: ${error}")
++    endif()
++    set(bad "pid=1 tid=3 GameInputCreate returning=0x00000000")
++    list(REMOVE_AT records 2)
++    list(INSERT records 2 "${bad}")
++    check_records("pid=1" 2)
++    if(NOT error STREQUAL "Unpaired outcome '${bad}'")
++        message(FATAL_ERROR "Malformed interleaving was not rejected at the wrong-thread outcome")
++    endif()
++endfunction()
++
+ string(RANDOM LENGTH 16 id)
+ set(stage "${CMAKE_CURRENT_BINARY_DIR}/input-trace-${id}")
+ file(MAKE_DIRECTORY "${stage}/rebind9-diagnostics")
+@@ -20,38 +94,19 @@ file(WRITE "${log}" "")
+ run_caller()
+ file(STRINGS "${log}" records)
+ if(ENABLED)
+-    set(stack "")
+-    set(apis "")
+-    foreach(record IN LISTS records)
+-        if(record MATCHES "PRIVATE-TRACE-CANARY")
+-            message(FATAL_ERROR "Trace includes filtered input")
+-        endif()
+-        if(NOT record MATCHES "^${ids} ([A-Za-z0-9:]+) (.*)$")
+-            message(FATAL_ERROR "Invalid correlation or field in '${record}'")
+-        endif()
+-        set(api "${CMAKE_MATCH_1}")
+-        set(detail "${CMAKE_MATCH_2}")
+-        if(api MATCHES "^(tick|callback|poll|script)$")
+-            # Documented host rows (doc/input.md): words and key=number/hex/word fields only, so no path text.
+-            if(NOT detail MATCHES "^[a-z_]+(=[0-9a-z]+)?( [a-z_]+(=[0-9a-z]+)?)*$")
+-                message(FATAL_ERROR "Unexpected host row '${record}'")
+-            endif()
+-        elseif(detail MATCHES "^enter( [a-zA-Z_]+=[0-9]+)*$")
+-            list(APPEND stack "${api}")
+-            list(APPEND apis "${api}")
+-        elseif(detail MATCHES "^returning=(0x[0-9a-f]+|[0-9]+|void)$" OR detail MATCHES "^returning_nonnull=[01]$")
+-            list(POP_BACK stack entry)
+-            if(NOT entry STREQUAL api)
+-                message(FATAL_ERROR "Unpaired outcome '${record}'")
+-            endif()
+-        else()
+-            message(FATAL_ERROR "Unexpected GameInput trace '${record}'")
+-        endif()
+-    endforeach()
++    check_interleaving()
++    string(REGEX MATCH "^(pid=[0-9]+) tid=([0-9]+)$" correlation "${ids}")
++    check_records("${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}")
++    if(error)
++        message(FATAL_ERROR "${error}")
++    endif()
++    if(NOT watcher_release)
++        message(FATAL_ERROR "Missing secondary-thread IGameInput::Release pair")
++    endif()
+     list(REMOVE_DUPLICATES apis)
+     list(LENGTH apis count)
+-    if(stack OR NOT count EQUAL 70)
+-        message(FATAL_ERROR "Expected 70 paired API labels; saw ${count}. Open calls: ${stack}")
++    if(NOT count EQUAL 70)
++        message(FATAL_ERROR "Expected 70 paired API labels on the caller thread; saw ${count}")
+     endif()
+     foreach(expected IN ITEMS "GameInputCreate enter has_out=0" "GameInputCreate returning=0x80004003"
+             "GameInputCreate returning=0x00000000" "IGameInputDevice::GetDeviceInfo returning_nonnull=1"
+diff --git a/tests/memory/address-provenance/CMakeLists.txt b/tests/memory/address-provenance/CMakeLists.txt
+index 917729d1e7391b5d3ca3ca269c525b2906a803ea..57a03e99ab7997af9f939076294e203e253e02d0 100644
+--- a/tests/memory/address-provenance/CMakeLists.txt
++++ b/tests/memory/address-provenance/CMakeLists.txt
+@@ -17,8 +17,11 @@ if(TARGET rebind9-xmem AND REBIND9_TRACE_MEMORY AND REBIND9_EXPERIMENTAL_HOST_MA
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:rebind9-xmem>" "$<TARGET_FILE_DIR:rebind9-test-memory-address-provenance>"
+         DEPENDS rebind9-xmem VERBATIM)
+     add_dependencies(rebind9-test-memory-address-provenance rebind9-test-memory-address-provenance-stage)
+-    foreach(mode armed off)
+-        rebind9_isolated_test(memory-address-provenance-${mode} rebind9-test-memory-address-provenance
+-            ARGS ${mode} COPY "$<TARGET_FILE:rebind9-xmem>")
+-    endforeach()
++    add_test(NAME memory-address-provenance-armed COMMAND "${CMAKE_COMMAND}"
++        "-DCALLER=$<TARGET_FILE:rebind9-test-memory-address-provenance>"
++        "-DPROVIDER=$<TARGET_FILE:rebind9-xmem>"
++        "-DSTAGE=$<TARGET_FILE_DIR:rebind9-test-memory-address-provenance>/cases/memory-address-provenance-armed"
++        -P "${CMAKE_CURRENT_SOURCE_DIR}/armed.cmake")
++    rebind9_isolated_test(memory-address-provenance-off rebind9-test-memory-address-provenance
++        ARGS off COPY "$<TARGET_FILE:rebind9-xmem>")
+ endif()
+diff --git a/tests/memory/address-provenance/armed.cmake b/tests/memory/address-provenance/armed.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7106799614c2bf7937e97d06a016c5acdc71762
+--- /dev/null
++++ b/tests/memory/address-provenance/armed.cmake
+@@ -0,0 +1,29 @@
++file(MAKE_DIRECTORY "${STAGE}")
++execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CALLER}" "${PROVIDER}" "${STAGE}"
++    COMMAND_ERROR_IS_FATAL ANY)
++get_filename_component(exe "${CALLER}" NAME)
++execute_process(COMMAND "${STAGE}/${exe}" armed WORKING_DIRECTORY "${STAGE}"
++    COMMAND_ERROR_IS_FATAL ANY)
++
++# The provider flushes buffered memory rows at process exit.
++file(READ "${STAGE}/rebind9-diagnostics/memory.txt" memory)
++foreach(prefix IN ITEMS ordinary_low_fallback cpu_window_low_fallback)
++    string(FIND "${memory}" "${prefix} bytes=1099511627776 error=" row)
++    if(row EQUAL -1)
++        message(FATAL_ERROR "Missing ${prefix} row for the 1 TiB reservation")
++    endif()
++endforeach()
++if(NOT memory MATCHES "packed_window_low_fallback bytes=1099511627776 error=[1-9][0-9]*")
++    message(FATAL_ERROR "Missing packed_window_low_fallback row with a nonzero error for the 1 TiB reservation")
++endif()
++if(memory MATCHES "pool_low_fallback")
++    message(FATAL_ERROR "Unexpected pool_low_fallback row")
++endif()
++
++file(READ "${STAGE}/rebind9-diagnostics/bvh-addresses.txt" pressure)
++foreach(phase IN ITEMS startup after_grant)
++    string(FIND "${pressure}" "phase=${phase} largest_free_aligned_bytes=" row)
++    if(row EQUAL -1)
++        message(FATAL_ERROR "Missing bvh-addresses.txt pressure row for phase=${phase}")
++    endif()
++endforeach()
+diff --git a/tests/memory/address-provenance/test.cpp b/tests/memory/address-provenance/test.cpp
+index 077a93a911bcb9a576a9aebb8260260d7e755865..9bc09efc65e70df73d54eb7b745ef553a86aeeb8 100644
+--- a/tests/memory/address-provenance/test.cpp
++++ b/tests/memory/address-provenance/test.cpp
+@@ -4,7 +4,6 @@
+ #include <cstdio>
+ #include <filesystem>
+ #include <fstream>
+-#include <sstream>
+ #include <string_view>
+ 
+ extern "C" __declspec(dllimport) BOOL WINAPI Rebind9EnableHostManagedGpuVa();
+@@ -15,13 +14,6 @@ extern "C" __declspec(dllimport) void* WINAPI XMemMapPhysicalPages(void*, SIZE_T
+ 
+ #define CHECK(condition) do { if (!(condition)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #condition); return 1; } } while (0)
+ 
+-static std::string read(const std::filesystem::path& path) {
+-    std::ifstream input(path);
+-    std::ostringstream text;
+-    text << input.rdbuf();
+-    return text.str();
+-}
+-
+ static bool classified(const void* address, Rebind9AddressOwner owner, DWORD type,
+                        const void* base = nullptr, SIZE_T bytes = 0) {
+     Rebind9AddressInfo info{};
+@@ -115,15 +107,4 @@ int main(int argc, char** argv) {
+     SetLastError(23);
+     overflow = XMemVirtualAlloc(nullptr, limit, window_type, CPU_WINDOW_ATTRIBUTES, PAGE_READWRITE);
+     CHECK(overflow && GetLastError() == 23 && VirtualFree(overflow, 0, MEM_RELEASE));
+-    const auto memory = read(trace_file);
+-    CHECK(memory.find("ordinary_low_fallback bytes=1099511627776 error=") != memory.npos);
+-    CHECK(memory.find("cpu_window_low_fallback bytes=1099511627776 error=") != memory.npos);
+-    constexpr std::string_view packed_fallback = "packed_window_low_fallback bytes=1099511627776 error=";
+-    const auto fallback = memory.find(packed_fallback);
+-    CHECK(fallback != memory.npos && memory[fallback + packed_fallback.size()] >= '1' &&
+-          memory[fallback + packed_fallback.size()] <= '9');
+-    CHECK(memory.find("pool_low_fallback") == memory.npos);
+-    const auto pressure = read(private_file);
+-    CHECK(pressure.find("phase=startup largest_free_aligned_bytes=") != pressure.npos);
+-    CHECK(pressure.find("phase=after_grant largest_free_aligned_bytes=") != pressure.npos);
+ }
+diff --git a/tests/rt-as/armed-build/CMakeLists.txt b/tests/rt-as/armed-build/CMakeLists.txt
+index dedb6b11034d48a3d7ab5a3b579d7bdefed34cd9..618122744ecc3760e7cc73820f97f890a83abd12 100644
+--- a/tests/rt-as/armed-build/CMakeLists.txt
++++ b/tests/rt-as/armed-build/CMakeLists.txt
+@@ -16,7 +16,7 @@ if(TARGET rebind9-graphics AND TARGET rebind9-native-bvh-builder AND TARGET rebi
+     set_target_properties(rebind9-test-rt-as-armed-build PROPERTIES DISABLE_PRECOMPILE_HEADERS ON
+         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/stage")
+     target_include_directories(rebind9-test-rt-as-armed-build PRIVATE "${PROJECT_SOURCE_DIR}/graphics")
+-    target_link_libraries(rebind9-test-rt-as-armed-build PRIVATE rebind9-graphics rebind9-xmem d3d12 dxgi onecore)
++    target_link_libraries(rebind9-test-rt-as-armed-build PRIVATE rebind9-graphics rebind9-xmem rebind9-zone d3d12 dxgi onecore)
+     add_custom_target(rebind9-test-rt-as-armed-build-stage
+         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:rebind9-native-bvh-builder>"
+             "$<TARGET_FILE:rebind9-xmem>" "${CMAKE_CURRENT_BINARY_DIR}/stage"
+diff --git a/tests/runner/offline-freeze-unwind/check.cmake b/tests/runner/offline-freeze-unwind/check.cmake
+index b129446dc82c2a4c42925600d2fe8059bc88a6f7..f17eba7a62d3c8a267ed47ec81cdd9d44ba6745c 100644
+--- a/tests/runner/offline-freeze-unwind/check.cmake
++++ b/tests/runner/offline-freeze-unwind/check.cmake
+@@ -79,6 +79,10 @@ if(NOT state MATCHES "state=finished")
+     message(FATAL_ERROR "Ticket timed out")
+ endif()
+ if(NOT state MATCHES "state=finished stage=offline-executor-exit .* code=0 ")
++    if(EXISTS "${diag}/terminal-readback.txt")
++        file(READ "${diag}/terminal-readback.txt" readback)
++        message(STATUS "In-child terminal readback:\n${readback}")
++    endif()
+     message(FATAL_ERROR "Original child did not exit naturally: ${state}")
+ endif()
+ foreach(file IN ITEMS fault.txt frame-stalls.txt expected.txt continued.txt done.txt)
+@@ -99,22 +103,31 @@ set(frequency "${CMAKE_MATCH_3}")
+ if(NOT stalls MATCHES "stall-dump-end pid=${pid} frame=3 record=1\n" OR fault MATCHES "second-chance")
+     message(FATAL_ERROR "Unexpected original Present or exception sequence\n${stalls}\n${fault}")
+ endif()
+-if(MODE MATCHES "^(combined|stale)$")
++set(frame 3)
++set(record 1)
++set(sequence 6)
++if(MODE STREQUAL "combined")
+     string(REGEX MATCHALL "stall-dump-end " receipts "${stalls}")
+     list(LENGTH receipts receipt_count)
+     if(NOT receipt_count EQUAL 1)
+         message(FATAL_ERROR "Expected one complete stall receipt: ${stalls}")
+     endif()
++elseif(MODE STREQUAL "stale")
++    string(REGEX MATCHALL "stall-dump-end " receipts "${stalls}")
++    list(LENGTH receipts receipt_count)
++    if(NOT receipt_count EQUAL 2 OR NOT stalls MATCHES "stall-dump-end pid=${pid} frame=4 record=2\n" OR
++       NOT stalls MATCHES "stall-dump pid=${pid} frame=3 record=1 [^\n]* qpc=([0-9]+) [^\n]* present_qpc=([0-9]+) ")
++        message(FATAL_ERROR "Missing stale frame and fresh successor receipts: ${stalls}")
++    endif()
++    set(stale_attempt "${CMAKE_MATCH_1}")
++    set(stale_present "${CMAKE_MATCH_2}")
++    set(frame 4)
++    set(record 2)
++    set(sequence 8)
+ elseif(NOT stalls MATCHES "stall-dump-end pid=${pid} frame=[45] record=2\n")
+     message(FATAL_ERROR "Missing second stall receipt: ${stalls}")
+ endif()
+ set(bin "${diag}/freeze-unwind.bin")
+-if(MODE STREQUAL "stale")
+-    if(EXISTS "${bin}" OR fault MATCHES "freeze-event " OR NOT fault MATCHES "freeze-artifact requested=0 ")
+-        message(FATAL_ERROR "Stale receipt requested a freeze: ${fault}")
+-    endif()
+-    return()
+-endif()
+ if(MODE STREQUAL "absent")
+     if(EXISTS "${bin}" OR fault MATCHES "freeze-")
+         message(FATAL_ERROR "Marker-absent observer ran a capture: ${fault}")
+@@ -123,7 +136,7 @@ if(MODE STREQUAL "absent")
+ endif()
+ string(REGEX MATCHALL "freeze-event " events "${fault}")
+ list(LENGTH events count)
+-if(NOT count EQUAL 1 OR NOT fault MATCHES "freeze-artifact requested=1 write_error=0")
++if(NOT count EQUAL 1 OR NOT fault MATCHES "freeze-event frame=${frame} " OR NOT fault MATCHES "freeze-artifact requested=1 write_error=0")
+     message(FATAL_ERROR "Expected one healthy observer artifact: ${fault}")
+ endif()
+ execute_process(COMMAND "${OBSERVER}" --decode-freeze "${bin}" "${pdb_dir}"
+@@ -131,7 +144,7 @@ execute_process(COMMAND "${OBSERVER}" --decode-freeze "${bin}" "${pdb_dir}"
+ file(WRITE "${diag}/decoded.txt" "${decoded}${diagnostics}")
+ file(SHA256 "${bin}" digest)
+ file(APPEND "${dir}/hashes.txt" "ARTIFACT ${digest} ${bin}\n")
+-if(NOT rc EQUAL 0 OR NOT decoded MATCHES "freeze pid=${pid} process_created=${created} frame=3 record=1 threshold_ms=180 present_qpc=([0-9]+) receipt_qpc=([0-9]+) trigger_qpc=([0-9]+) trigger_tid=[0-9]+ stop_qpc=([0-9]+) continuing_qpc=([0-9]+) continue_qpc=([0-9]+) frequency=${frequency} stop_ms=[^ ]+ overrun=[01] continue_error=0 sequence_error=0")
++if(NOT rc EQUAL 0 OR NOT decoded MATCHES "freeze pid=${pid} process_created=${created} frame=${frame} record=${record} threshold_ms=180 present_qpc=([0-9]+) receipt_qpc=([0-9]+) trigger_qpc=([0-9]+) trigger_tid=[0-9]+ stop_qpc=([0-9]+) continuing_qpc=([0-9]+) continue_qpc=([0-9]+) frequency=${frequency} stop_ms=[^ ]+ overrun=[01] continue_error=0 sequence_error=0")
+     message(FATAL_ERROR "Unexpected capture receipt: ${rc}\n${decoded}${diagnostics}")
+ endif()
+ set(present "${CMAKE_MATCH_1}")
+@@ -154,9 +167,12 @@ if(gap LESS_EQUAL minimum_gap OR trigger LESS receipt OR stop LESS trigger OR co
+    resume_us LESS 0 OR resume_us GREATER 1000000)
+     message(FATAL_ERROR "Implausible trigger or guest continuation timing")
+ endif()
+-if(NOT stalls MATCHES "stall-dump pid=${pid} frame=3 record=1 [^\n]* qpc=${receipt} [^\n]* present_qpc=${present} ")
++if(NOT stalls MATCHES "stall-dump pid=${pid} frame=${frame} record=${record} [^\n]* qpc=${receipt} [^\n]* present_qpc=${present} ")
+     message(FATAL_ERROR "Debugger request did not match the complete stall receipt")
+ endif()
++if(MODE STREQUAL "stale" AND (present LESS_EQUAL stale_present OR present LESS stale_attempt))
++    message(FATAL_ERROR "The successor Present did not publish a new timestamp: ${stalls}")
++endif()
+ if(MODE STREQUAL "combined")
+     if(NOT fault MATCHES "debug-child=${pid}\n" OR
+        NOT fault MATCHES "freeze-event frame=3 stop_qpc=${stop} continuing_qpc=${continuing} continue_qpc=${resume} continue_error=0\n" OR
+@@ -183,7 +199,7 @@ if(MODE STREQUAL "combined")
+             message(FATAL_ERROR "Unexpected wait/release order for ${kind}: ${terminal}")
+         endif()
+     endforeach()
+-    foreach(file IN ITEMS terminal-wait-v1.bin terminal-checked.txt expected.txt frame-stalls.txt fault.txt continued.txt decoded.txt done.txt)
++    foreach(file IN ITEMS terminal-wait-v1.bin terminal-checked.txt terminal-readback.txt expected.txt frame-stalls.txt fault.txt continued.txt decoded.txt done.txt)
+         file(SHA256 "${diag}/${file}" digest)
+         file(APPEND "${dir}/hashes.txt" "${file} ${digest}\n")
+     endforeach()
+@@ -195,7 +211,7 @@ if(MODE STREQUAL "missed")
+     endif()
+     return()
+ endif()
+-if(NOT decoded MATCHES "stopped_sequence=6 result=captured")
++if(NOT decoded MATCHES "stopped_sequence=${sequence} result=captured")
+     message(FATAL_ERROR "Expected the original gap: ${decoded}")
+ endif()
+ if(MODE STREQUAL "cap" AND NOT decoded MATCHES "status=complete threads=[0-9]+ captured=32 skipped=[1-9][0-9]* [^\n]*thread_cap=[1-9][0-9]*")
+diff --git a/tests/runner/offline-freeze-unwind/fixture.cpp b/tests/runner/offline-freeze-unwind/fixture.cpp
+index 5016616a99f4f8924695941ba53cff9d0318b205..664219d0a9fc29606cbd9e79a52cdbfe5679e0e7 100644
+--- a/tests/runner/offline-freeze-unwind/fixture.cpp
++++ b/tests/runner/offline-freeze-unwind/fixture.cpp
+@@ -2,6 +2,7 @@
+ #include <windows.h>
+ #include <tlhelp32.h>
+ #include <atomic>
++#include <cerrno>
+ #include <cstdio>
+ #include <filesystem>
+ #include <fstream>
+@@ -32,7 +33,14 @@ static BOOL stall_write(HANDLE file, const char* data, DWORD size, DWORD* writte
+ {
+     const auto result = WriteFile(file, data, size, written, nullptr);
+     if (result && *written == size && std::string_view(data, size).find("stall-dump-end ") != std::string_view::npos) {
+-        if (advance_during_write.exchange(false)) zones::stall_present_sequence.fetch_add(2);
++        if (advance_during_write.exchange(false)) {
++            // The presenter is blocked. Publish a new timestamp without changing its lifetime.
++            const auto sequence = zones::stall_present_sequence.load(std::memory_order_relaxed);
++            zones::stall_present_sequence.store(sequence + 1, std::memory_order_relaxed);
++            std::atomic_thread_fence(std::memory_order_release);
++            zones::stall_present_qpc.store(zones::now(), std::memory_order_relaxed);
++            zones::stall_present_sequence.store(sequence + 2, std::memory_order_release);
++        }
+         ++receipts;
+     }
+     return result;
+@@ -137,34 +145,114 @@ static bool check_terminal(const fs::path& dir, terminal::Thread presenter,
+                            UINT64 created, UINT64 frequency, UINT64 continued)
+ {
+     const auto path = dir / "terminal-wait-v1.bin";
+-    if (fs::file_size(path) != sizeof(terminal::Capture)) return false;
++    std::error_code size_error;
++    const auto size = fs::file_size(path, size_error);
++    const terminal::Thread producer{zones::stall_current_thread_creation(), GetCurrentThreadId()};
++    const auto reject = [&](const terminal::Capture& capture, std::string_view& lane_name) -> const char* {
++#define REQUIRE_TERMINAL(predicate) if (!(predicate)) return #predicate
++        REQUIRE_TERMINAL(capture.format == terminal::magic);
++        REQUIRE_TERMINAL(capture.bytes == sizeof(capture));
++        REQUIRE_TERMINAL(capture.pid == GetCurrentProcessId());
++        REQUIRE_TERMINAL(capture.process_created == created);
++        REQUIRE_TERMINAL(capture.clock.frequency == frequency);
++        REQUIRE_TERMINAL(capture.clock.qpc0);
++        REQUIRE_TERMINAL(capture.hook_mask >= 15);
++        REQUIRE_TERMINAL(capture.frame == 3);
++        REQUIRE_TERMINAL(capture.target_count == 2);
++        REQUIRE_TERMINAL(!capture.target_omissions);
++        REQUIRE_TERMINAL(!capture.dispatch_overflow);
++        REQUIRE_TERMINAL(!capture.ledger_overflow);
++        REQUIRE_TERMINAL(!capture.unregistered_targets);
++        REQUIRE_TERMINAL(!capture.registry_losses);
++        REQUIRE_TERMINAL(!capture.thread_identity_losses);
++        REQUIRE_TERMINAL(!capture.terminal_drops);
++        REQUIRE_TERMINAL(!capture.duplicate_failures);
++        REQUIRE_TERMINAL(!capture.signal_duplicate_failures);
++        REQUIRE_TERMINAL(capture.present < capture.attempt);
++        REQUIRE_TERMINAL(capture.attempt <= capture.trigger);
++        REQUIRE_TERMINAL(capture.trigger < continued);
++        REQUIRE_TERMINAL(capture.limit - capture.trigger == terminal::terminal_seconds * frequency);
++        const auto check_lane = [&](unsigned index, terminal::Thread thread, terminal::Role role,
++                                    terminal::Kind kind, DWORD64 handle) -> const char* {
++            const auto& lane = capture.terminal[index];
++            const auto& row = lane.rows[0];
++            REQUIRE_TERMINAL(lane.lane.thread.same(thread));
++            REQUIRE_TERMINAL(lane.lane.role == role);
++            REQUIRE_TERMINAL(lane.lane.open_at_trigger == 1);
++            REQUIRE_TERMINAL(lane.lane.attempts == 1);
++            REQUIRE_TERMINAL(row.kind == kind);
++            REQUIRE_TERMINAL(row.handle == handle);
++            REQUIRE_TERMINAL(row.instance);
++            REQUIRE_TERMINAL(!row.provider_caller);
++            REQUIRE_TERMINAL(row.caller_rva);
++            REQUIRE_TERMINAL(row.begin < capture.attempt);
++            REQUIRE_TERMINAL(terminal::candidate(row));
++            REQUIRE_TERMINAL(row.release.producer.id == producer.id);
++            REQUIRE_TERMINAL(row.release.producer.created == producer.created);
++            REQUIRE_TERMINAL(row.release.result == TRUE);
++            REQUIRE_TERMINAL(row.release.value == 1);
++            REQUIRE_TERMINAL(row.release.begin >= continued);
++            return nullptr;
++        };
++        lane_name = "presenter";
++        if (const auto* failure = check_lane(0, presenter, terminal::presenter, terminal::semaphore, reinterpret_cast<UINT64>(work)))
++            return failure;
++        lane_name = "replay";
++        if (const auto* failure = check_lane(1, {replay.created, replay.tid}, terminal::replay, terminal::event, reinterpret_cast<UINT64>(quit)))
++            return failure;
++        lane_name = "pair";
++        REQUIRE_TERMINAL(capture.terminal[0].rows[0].release.sequence < capture.terminal[1].rows[0].release.sequence);
++#undef REQUIRE_TERMINAL
++        return nullptr;
++    };
+     const auto capture = std::make_unique<terminal::Capture>();
+     std::ifstream input(path, std::ios::binary);
+-    if (!input.read(reinterpret_cast<char*>(capture.get()), sizeof(*capture))) return false;
+-    if (capture->format != terminal::magic || capture->bytes != sizeof(*capture) ||
+-        capture->pid != GetCurrentProcessId() || capture->process_created != created ||
+-        capture->clock.frequency != frequency || !capture->clock.qpc0 || capture->hook_mask < 15 ||
+-        capture->frame != 3 || capture->target_count != 2 || capture->target_omissions ||
+-        capture->dispatch_overflow || capture->ledger_overflow || capture->unregistered_targets ||
+-        capture->registry_losses || capture->thread_identity_losses || capture->terminal_drops ||
+-        capture->duplicate_failures || capture->signal_duplicate_failures ||
+-        capture->present >= capture->attempt || capture->attempt > capture->trigger ||
+-        capture->trigger >= continued || capture->limit - capture->trigger != terminal::terminal_seconds * frequency)
+-        return false;
+-    const auto check_lane = [&](unsigned index, terminal::Thread thread, terminal::Role role,
+-                                terminal::Kind kind, DWORD64 handle, UINT64 value) {
+-        const auto& lane = capture->terminal[index];
+-        const auto& row = lane.rows[0];
+-        return lane.lane.thread.same(thread) && lane.lane.role == role && lane.lane.open_at_trigger == 1 &&
+-               lane.lane.attempts == 1 && row.kind == kind && row.handle == handle && row.instance &&
+-               !row.provider_caller && row.caller_rva && row.begin < capture->attempt &&
+-               terminal::candidate(row) && row.release.producer.id == GetCurrentThreadId() &&
+-               row.release.producer.created == zones::stall_current_thread_creation() &&
+-               row.release.result == TRUE && row.release.value == value && row.release.begin >= continued;
+-    };
+-    if (!check_lane(0, presenter, terminal::presenter, terminal::semaphore, reinterpret_cast<UINT64>(work), 1) ||
+-        !check_lane(1, {replay.created, replay.tid}, terminal::replay, terminal::event, reinterpret_cast<UINT64>(quit), 1))
+-        return false;
++    const bool opened = input.is_open();
++    const int open_error = opened ? 0 : errno;
++    const bool read = static_cast<bool>(input.read(reinterpret_cast<char*>(capture.get()), sizeof(*capture)));
++    const int read_error = opened && !read ? errno : 0;
++    const auto count = input.gcount();
++    const auto stream_state = input.rdstate();
++    input.close();
++    std::string_view stream_lane = "header", mapped_lane = "header";
++    const char* stream_failure = size_error || size != sizeof(*capture) ? "file_size" :
++                                 !opened ? "stream_open" : !read ? "stream_read" : reject(*capture, stream_lane);
++
++    // Compare the same predicates against the file-backed view while xmem still owns its writer.
++    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
++    const HANDLE mapping = file == INVALID_HANDLE_VALUE ? nullptr : CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
++    const auto* mapped = mapping ? static_cast<const terminal::Capture*>(
++        MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(*capture))) : nullptr;
++    const DWORD map_error = mapped ? ERROR_SUCCESS : GetLastError();
++    const char* mapped_failure = mapped ? reject(*mapped, mapped_lane) : "map_open";
++    {
++        std::ofstream evidence(dir / "terminal-readback.txt");
++        const auto report = [&](const char* reader, const terminal::Capture* view, std::string_view lane, const char* failure) {
++            evidence << reader << ' ' << lane << ": " << (failure ? failure : "accepted");
++            if (view) evidence << " format=" << view->format << " trigger=" << view->trigger;
++            if (view && (lane == "presenter" || lane == "replay")) {
++                const auto& row = view->terminal[lane == "presenter" ? 0 : 1].rows[0];
++                evidence << " phase=" << row.phase << " result=" << row.result << " matches=" << row.matches
++                         << " handle=" << row.handle << " wait_qpc=" << row.begin << '/' << row.end
++                         << " sequence=" << row.release.sequence << " release_qpc=" << row.release.begin << '/' << row.release.end
++                         << " producer=" << row.release.producer.id << '/' << row.release.producer.created;
++            }
++            evidence << '\n';
++        };
++        evidence << "size=" << size << " size_error=" << size_error.value() << " stream_bytes=" << count
++                 << " stream_state=" << stream_state << " open_errno=" << open_error << " read_errno=" << read_error
++                 << " map_error=" << map_error << '\n'
++                 << "expected presenter=" << presenter.id << '/' << presenter.created
++                 << " replay=" << replay.tid << '/' << replay.created << " producer=" << producer.id << '/' << producer.created
++                 << " handles=" << reinterpret_cast<UINT64>(work) << ',' << reinterpret_cast<UINT64>(quit) << '\n';
++        report("stream", capture.get(), stream_lane, stream_failure);
++        report("mapped", mapped, mapped_lane, mapped_failure);
++    }
++    if (mapped) UnmapViewOfFile(mapped);
++    if (mapping) CloseHandle(mapping);
++    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
++    if (stream_failure) return false;
+     const auto& first = capture->terminal[0].rows[0];
+     const auto& second = capture->terminal[1].rows[0];
+     if (first.release.sequence >= second.release.sequence) return false;
+@@ -173,6 +261,7 @@ static bool check_terminal(const fs::path& dir, terminal::Thread presenter,
+         << capture->present << ' ' << capture->attempt << ' ' << capture->trigger << '\n'
+         << "semaphore " << first.begin << ' ' << first.release.begin << ' ' << first.end << '\n'
+         << "event " << second.begin << ' ' << second.release.begin << ' ' << second.end << std::endl;
++    if (!out.good()) std::ofstream(dir / "terminal-readback.txt", std::ios::app) << "stream output: terminal-checked.txt write failed\n";
+     return out.good();
+ }
+ 
+@@ -254,10 +343,12 @@ int wmain()
+     zones::ensure_sampler();
+     const HANDLE presenter = CreateThread(nullptr, 0, FixturePresenterOuter, nullptr, 0, &presenter_tid);
+     if (!presenter || WaitForSingleObject(presenter_ready, 3000) != WAIT_OBJECT_0) return 6;
++    const terminal::Thread presenter_identity{zones::stall_thread_creation(presenter), presenter_tid};
++    if (!presenter_identity.created) return 7;
+ 
+     std::ofstream expected(dir / "expected.txt");
+     expected << "process " << GetCurrentProcessId() << ' ' << created << ' ' << frequency.QuadPart << '\n'
+-             << "presenter " << presenter_tid << ' ' << zones::stall_thread_creation(presenter) << '\n'
++             << "presenter " << presenter_identity.id << ' ' << presenter_identity.created << '\n'
+              << "replay " << replay.tid << ' ' << replay.created << '\n'
+              << "main " << GetCurrentThreadId() << ' ' << zones::stall_current_thread_creation() << '\n';
+     if (combined && !observer_identity(expected)) return 15;
+@@ -267,7 +358,7 @@ int wmain()
+         !function_bounds(expected, "FixtureReplayInner", reinterpret_cast<DWORD64>(&FixtureReplayInner)) ||
+         !function_bounds(expected, "FixtureReplayOuter", replay_callsite.load(), true)) return 7;
+     expected.close();
+-    if (!await_receipt(1)) return 8;
++    if (!await_receipt(stale ? 2 : 1)) return 8;
+     Sleep(90);
+     const auto continued = zones::now();
+     std::ofstream(dir / "continued.txt") << "continued_qpc=" << continued << '\n';
+@@ -283,8 +374,7 @@ int wmain()
+     if (!GetExitCodeThread(presenter, &result) || result) return 11;
+     if (WaitForSingleObject(replay_thread, 1000) != WAIT_OBJECT_0 || !GetExitCodeThread(replay_thread, &result) || result) return 12;
+     if (combined) {
+-        if (!check_terminal(dir, {zones::stall_thread_creation(presenter), presenter_tid},
+-                            created, frequency.QuadPart, continued)) return 16;
++        if (!check_terminal(dir, presenter_identity, created, frequency.QuadPart, continued)) return 16;
+         CloseHandle(signal);
+     }
+     for (const auto& [tid, thread] : others) {
+diff --git a/tests/runner/offline-pipelines/CMakeLists.txt b/tests/runner/offline-pipelines/CMakeLists.txt
+index a93cca70dda091b648ad4028d66e14f8b9167b4b..0d4ef262c9667252b04955242c006d14815bbd32 100644
+--- a/tests/runner/offline-pipelines/CMakeLists.txt
++++ b/tests/runner/offline-pipelines/CMakeLists.txt
+@@ -1,6 +1,10 @@
+ if(TARGET rebind9-runner AND TARGET rebind9-test-configure-vm AND REBIND9_MXC_EXECUTOR AND REBIND9_TRACE_GRAPHICS_STARTUP)
++    set(xmem_arg)
++    if(REBIND9_EXPERIMENTAL_HOST_MANAGED_GPU_VA)
++        set(xmem_arg "-DXMEM=$<TARGET_FILE:rebind9-xmem>")
++    endif()
+     add_test(NAME runner-offline-pipelines COMMAND "${CMAKE_COMMAND}"
+         "-DRUNNER=$<TARGET_FILE:rebind9-runner>" "-DCALLER=$<TARGET_FILE:rebind9-test-configure-vm>"
+-        "-DPROVIDER=$<TARGET_FILE:rebind9-d3d12-xs>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
++        "-DPROVIDER=$<TARGET_FILE:rebind9-d3d12-xs>" ${xmem_arg} -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+     set_tests_properties(runner-offline-pipelines PROPERTIES TIMEOUT 240)
+ endif()
+diff --git a/tests/runner/offline-pipelines/check.cmake b/tests/runner/offline-pipelines/check.cmake
+index d27ac8893a14076b1b44e80a182637953f6291a2..9ea6c43d99e0f3e797180512266a7c94a945f482 100644
+--- a/tests/runner/offline-pipelines/check.cmake
++++ b/tests/runner/offline-pipelines/check.cmake
+@@ -4,6 +4,9 @@ set(stage "${CMAKE_CURRENT_BINARY_DIR}/trace-${id}")
+ set(output "${stage}/rebind9-diagnostics")
+ file(MAKE_DIRECTORY "${stage}")
+ file(COPY "${CALLER}" "${PROVIDER}" DESTINATION "${stage}")
++if(DEFINED XMEM)
++    file(COPY "${XMEM}" DESTINATION "${stage}")
++endif()
+ get_filename_component(exe "${CALLER}" NAME)
+ 
+ function(run_ticket mode expected)
+diff --git a/tests/runner/offline-trace/CMakeLists.txt b/tests/runner/offline-trace/CMakeLists.txt
+index f5d3ab0bb4876a311068a1bcbfb2a4f1ef5d25cd..ec54a2b3c99a59fcb07b44633d6da2c57ef6f6b6 100644
+--- a/tests/runner/offline-trace/CMakeLists.txt
++++ b/tests/runner/offline-trace/CMakeLists.txt
+@@ -1,6 +1,10 @@
+ if(TARGET rebind9-runner AND TARGET rebind9-test-configure-vm AND REBIND9_MXC_EXECUTOR AND REBIND9_TRACE_GRAPHICS_STARTUP)
++    set(xmem_arg)
++    if(REBIND9_EXPERIMENTAL_HOST_MANAGED_GPU_VA)
++        set(xmem_arg "-DXMEM=$<TARGET_FILE:rebind9-xmem>")
++    endif()
+     add_test(NAME runner-offline-trace COMMAND "${CMAKE_COMMAND}"
+         "-DRUNNER=$<TARGET_FILE:rebind9-runner>" "-DCALLER=$<TARGET_FILE:rebind9-test-configure-vm>"
+-        "-DPROVIDER=$<TARGET_FILE:rebind9-d3d12-xs>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
++        "-DPROVIDER=$<TARGET_FILE:rebind9-d3d12-xs>" ${xmem_arg} -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+     set_tests_properties(runner-offline-trace PROPERTIES TIMEOUT 240)
+ endif()
+diff --git a/tests/runner/offline-trace/check.cmake b/tests/runner/offline-trace/check.cmake
+index 9965664a264bf10135d0ae2c4e76cfa29ba0e1b6..76e08ad0bb007470accb9a71f8ad88d610e9e359 100644
+--- a/tests/runner/offline-trace/check.cmake
++++ b/tests/runner/offline-trace/check.cmake
+@@ -4,6 +4,9 @@ set(stage "${CMAKE_CURRENT_BINARY_DIR}/trace-${id}")
+ set(output "${stage}/rebind9-diagnostics")
+ file(MAKE_DIRECTORY "${stage}")
+ file(COPY "${CALLER}" "${PROVIDER}" DESTINATION "${stage}")
++if(DEFINED XMEM)
++    file(COPY "${XMEM}" DESTINATION "${stage}")
++endif()
+ get_filename_component(exe "${CALLER}" NAME)
+ 
+ function(run_ticket mode expected)
+diff --git a/tests/runner/provider-breakpoint/CMakeLists.txt b/tests/runner/provider-breakpoint/CMakeLists.txt
+index 8bf69d202f27448ef4698c8da4f950b191320752..eb862a9a6a82e37581c6e67340540a84a2223a1a 100644
+--- a/tests/runner/provider-breakpoint/CMakeLists.txt
++++ b/tests/runner/provider-breakpoint/CMakeLists.txt
+@@ -1,10 +1,18 @@
+ if(TARGET rebind9-network AND TARGET rebind9-d3d12-xs AND REBIND9_MXC_EXECUTOR)
++    set(xmem_arg)
++    set(expected_configure_result 0x80004001)
++    if(REBIND9_EXPERIMENTAL_HOST_MANAGED_GPU_VA)
++        set(xmem_arg "-DXMEM=$<TARGET_FILE:rebind9-xmem>")
++        set(expected_configure_result 0x00000000)
++    endif()
+     add_executable(rebind9-test-provider-breakpoint caller.cpp)
+     target_link_libraries(rebind9-test-provider-breakpoint PRIVATE rebind9-d3d12-xs)
+     set_target_properties(rebind9-test-provider-breakpoint PROPERTIES
+         RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:rebind9-d3d12-xs>")
+     add_executable(rebind9-test-observe-breakpoint observe.cpp)
+     target_link_libraries(rebind9-test-observe-breakpoint PRIVATE rebind9-network)
++    target_compile_definitions(rebind9-test-provider-breakpoint PRIVATE REBIND9_EXPECT_CONFIGURE_RESULT=${expected_configure_result})
++    target_compile_definitions(rebind9-test-observe-breakpoint PRIVATE REBIND9_EXPECT_CONFIGURE_RESULT=${expected_configure_result})
+     add_test(NAME runner-provider-breakpoint COMMAND rebind9-test-observe-breakpoint
+         "${REBIND9_MXC_EXECUTOR}" "$<TARGET_FILE:rebind9-test-provider-breakpoint>")
+     set_tests_properties(runner-provider-breakpoint PROPERTIES TIMEOUT 30)
+@@ -12,7 +20,9 @@ if(TARGET rebind9-network AND TARGET rebind9-d3d12-xs AND REBIND9_MXC_EXECUTOR)
+         add_test(NAME runner-mxc-provider-trace COMMAND "${CMAKE_COMMAND}"
+             "-DEXECUTOR=${REBIND9_MXC_EXECUTOR}" "-DOBSERVER=$<TARGET_FILE:rebind9-test-observe-breakpoint>"
+             "-DCALLER=$<TARGET_FILE:rebind9-test-provider-breakpoint>" "-DPROVIDER=$<TARGET_FILE:rebind9-d3d12-xs>"
+-            -P "${CMAKE_CURRENT_SOURCE_DIR}/trace.cmake")
++            "-DEXPECTED_CONFIGURE_RESULT=${expected_configure_result}"
++            "-DHOST_MANAGED_GPU_VA=${REBIND9_EXPERIMENTAL_HOST_MANAGED_GPU_VA}"
++            ${xmem_arg} -P "${CMAKE_CURRENT_SOURCE_DIR}/trace.cmake")
+         set_tests_properties(runner-mxc-provider-trace PROPERTIES TIMEOUT 60)
+     endif()
+ endif()
+diff --git a/tests/runner/provider-breakpoint/caller.cpp b/tests/runner/provider-breakpoint/caller.cpp
+index 980f12d2b9a9ff656f387d2cf0e32a136c56d073..d7419b956dcef4a5d4d1141291fa2bf0268d0b95 100644
+--- a/tests/runner/provider-breakpoint/caller.cpp
++++ b/tests/runner/provider-breakpoint/caller.cpp
+@@ -14,7 +14,7 @@ int wmain(int argc, wchar_t** argv)
+     HRESULT result = D3D12ConfigureVirtualMemoryX(config.data());
+     trace << "d3d12_xs.dll!D3D12ConfigureVirtualMemoryX " << std::hex << static_cast<DWORD>(result) << '\n';
+     trace.close();
+-    if (!trace || result != E_NOTIMPL) return 3;
++    if (!trace || static_cast<DWORD>(result) != REBIND9_EXPECT_CONFIGURE_RESULT) return 3;
+     DebugBreak();
+     return 4;
+ }
+diff --git a/tests/runner/provider-breakpoint/observe.cpp b/tests/runner/provider-breakpoint/observe.cpp
+index af288e44a864b2fa38da84e5c85f82923f0c333e..891e2c5a8745e0ad21fb36ad0d738e1ac3b01479 100644
+--- a/tests/runner/provider-breakpoint/observe.cpp
++++ b/tests/runner/provider-breakpoint/observe.cpp
+@@ -2,6 +2,7 @@
+ #include <array>
+ #include <fstream>
+ #include <iostream>
++#include <sstream>
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -29,8 +30,10 @@ try {
+     fs::remove(file);
+     if (argc == 3) fs::remove(directory);
+     std::cout << entry << '\n' << call << "\nexecutor-exit=" << std::hex << code << '\n';
++    std::ostringstream expectedCall;
++    expectedCall << "d3d12_xs.dll!D3D12ConfigureVirtualMemoryX " << std::hex << REBIND9_EXPECT_CONFIGURE_RESULT;
+     return measured && code == EXCEPTION_BREAKPOINT && entry.starts_with("entry pid=") &&
+-        call == "d3d12_xs.dll!D3D12ConfigureVirtualMemoryX 80004001" ? 0 : 3;
++        call == expectedCall.str() ? 0 : 3;
+ } catch (const std::exception& error) {
+     std::cerr << error.what() << '\n';
+     return 4;
+diff --git a/tests/runner/provider-breakpoint/trace.cmake b/tests/runner/provider-breakpoint/trace.cmake
+index 0e653635fc34fdd4b89374b6d0926e9795f5e657..e121009c06d04e6dfc6337b152c9877aec5eea13 100644
+--- a/tests/runner/provider-breakpoint/trace.cmake
++++ b/tests/runner/provider-breakpoint/trace.cmake
+@@ -5,7 +5,14 @@ set(output "${stage}/rebind9-diagnostics")
+ set(receipt "${output}/graphics.txt")
+ file(MAKE_DIRECTORY "${output}")
+ file(COPY "${CALLER}" "${PROVIDER}" DESTINATION "${stage}")
++if(DEFINED XMEM)
++    file(COPY "${XMEM}" DESTINATION "${stage}")
++endif()
+ get_filename_component(exe "${CALLER}" NAME)
++set(mode_suffix "")
++if(HOST_MANAGED_GPU_VA)
++    set(mode_suffix " mode=experimental-host-managed")
++endif()
+ foreach(mode IN ITEMS absent precreated)
+     if(mode STREQUAL "precreated")
+         file(WRITE "${receipt}" "")
+@@ -22,11 +29,11 @@ foreach(mode IN ITEMS absent precreated)
+         endif()
+     else()
+         file(STRINGS "${receipt}" records)
+-        if(NOT records MATCHES "^pid=${pid} tid=([1-9][0-9]*) D3D12ConfigureVirtualMemoryX enter config=1;")
++        if(NOT records MATCHES "^pid=${pid} tid=([1-9][0-9]*) D3D12ConfigureVirtualMemoryX enter config=1${mode_suffix};")
+             message(FATAL_ERROR "Missing entry receipt for caller pid=${pid}: ${records}")
+         endif()
+         set(prefix "pid=${pid} tid=${CMAKE_MATCH_1} D3D12ConfigureVirtualMemoryX")
+-        if(NOT records STREQUAL "${prefix} enter config=1;${prefix} returning=0x80004001")
++        if(NOT records STREQUAL "${prefix} enter config=1${mode_suffix};${prefix} returning=${EXPECTED_CONFIGURE_RESULT}")
+             message(FATAL_ERROR "Unexpected provider receipt for caller pid=${pid}: ${records}")
+         endif()
+         message(STATUS "${records}")
+diff --git a/tests/storage/profile-snapshot-defer/CMakeLists.txt b/tests/storage/profile-snapshot-defer/CMakeLists.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..71686dc48e78dd10c8ca27b65ceabcd97c10fe88
+--- /dev/null
++++ b/tests/storage/profile-snapshot-defer/CMakeLists.txt
+@@ -0,0 +1,8 @@
++if(TARGET rebind9-storage)
++    add_executable(rebind9-test-storage-profile-snapshot-defer test.cpp)
++    target_link_libraries(rebind9-test-storage-profile-snapshot-defer PRIVATE rebind9-storage)
++    # The static Storage profile writes beside the executable.
++    set_target_properties(rebind9-test-storage-profile-snapshot-defer PROPERTIES
++        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
++    add_test(NAME storage-profile-snapshot-defer COMMAND rebind9-test-storage-profile-snapshot-defer)
++endif()
+diff --git a/tests/storage/profile-snapshot-defer.cpp b/tests/storage/profile-snapshot-defer/test.cpp
+similarity index 90%
+rename from tests/storage/profile-snapshot-defer.cpp
+rename to tests/storage/profile-snapshot-defer/test.cpp
+index 8c0da8afbe275d0b9635fe42808064518057da84..6098f0bec50f611fc905d72ccdfb34d84377641e 100644
+--- a/tests/storage/profile-snapshot-defer.cpp
++++ b/tests/storage/profile-snapshot-defer/test.cpp
+@@ -3,6 +3,7 @@
+ #include <rebind9/storage/stream_profile.hpp>
+ 
+ #include <windows.h>
++#include <cstdio>
+ #include <filesystem>
+ #include <fstream>
+ #include <iterator>
+@@ -28,7 +29,10 @@ int main() {
+     profile::ReadSample sample{profile::Clock::now(), profile::Clock::now(), {}, {}, 4, 4, false, profile::Clock::now()};
+     profile::enqueued(false, 4, 4);
+     profile::completed(sample);
+-    if (!sink_text(sink).empty()) return 3;
++    if (!sink_text(sink).empty()) {
++        std::fputs("Expected an empty storage-stream.txt before the first submit\n", stderr);
++        return 3;
++    }
+ 
+     profile::submitted();
+     const auto text = sink_text(sink);
+diff --git a/tests/zones/handles.cpp b/tests/zones/handles.cpp
+index 55073050839c1d5db6e1464e4d77339b4812708a..31a7b515c38762ceccae99e17b6d5237b71a5406 100644
+--- a/tests/zones/handles.cpp
++++ b/tests/zones/handles.cpp
+@@ -38,8 +38,46 @@ DWORD WINAPI park_thread(void* context) {
+     return 17;
+ }
+ 
++template <typename Ready, typename Clock = decltype(&GetTickCount64), typename Pause = decltype(&Sleep)>
++bool wait_for(Ready ready, ULONGLONG timeout_ms = 5000, Clock clock = GetTickCount64, Pause pause = Sleep) {
++    const auto deadline = clock() + timeout_ms;
++    do {
++        if (ready()) return true;
++        pause(10);
++    } while (clock() < deadline);
++    return false;
++}
++
++// Two ranks can each follow a 10 s hot-sampler cooldown. Allow two more seconds for rank and poll cadence.
++constexpr ULONGLONG retirement_timeout_ms = 22000;
++
++template <typename Ranks, typename Sample, typename Clock = decltype(&GetTickCount64), typename Pause = decltype(&Sleep)>
++bool sample_retirement(Ranks ranks, Sample sample, Clock clock = GetTickCount64, Pause pause = Sleep) {
++    const auto start = ranks();
++    return wait_for([&] { return ranks() >= start + 2; }, retirement_timeout_ms, clock, pause) && sample();
++}
++
++bool retirement_wait_cases() {
++    ULONGLONG now = 0;
++    unsigned samples = 0;
++    const auto clock = [&] { return now; };
++    const auto pause = [&](DWORD ms) { now += ms; };
++    const auto sample = [&] { ++samples; return true; };
++    // A hot tick lasting about 79 ms delays the next rank to 7.8 s, then ranking resumes at 1 s cadence.
++    const auto ranks = [&] { return 2u + (now >= 7800) + (now >= 8800); };
++    if (wait_for([&] { return ranks() >= 4; }, 5000, clock, pause)) return false;
++    now = 0;
++    if (!sample_retirement(ranks, sample, clock, pause) || now != 8800 || samples != 1) return false;
++    now = 0;
++    if (sample_retirement([&] { return 2u + (now >= 7800); }, sample, clock, pause) ||
++        now != retirement_timeout_ms || samples != 1) return false;
++    std::puts("Retirement wait control: two ranks at 8800 ms, no sample with only one rank");
++    return true;
++}
++
+ int sampler_handles(const std::filesystem::path& directory) {
+     using namespace rebind9::zones;
++    if (!retirement_wait_cases()) return 14;
+     if (!(std::ofstream(directory / "offcpu.txt") << "10") ||
+         !(std::ofstream(directory / "runthreads.txt") << "10") ||
+         !(std::ofstream(directory / "hotthreads.txt") << "10")) return 10;
+@@ -49,14 +87,6 @@ int sampler_handles(const std::filesystem::path& directory) {
+         ReleaseSRWLockExclusive(&handle_sample_lock);
+         return ok;
+     };
+-    const auto wait_for = [](auto ready) {
+-        const auto deadline = GetTickCount64() + 5000;
+-        do {
+-            if (ready()) return true;
+-            Sleep(10);
+-        } while (GetTickCount64() < deadline);
+-        return false;
+-    };
+     HandleTypeCounts baseline{}, live{}, retired{};
+     if (!sample(baseline)) return 11;
+     ParkedThreads parked{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+@@ -88,14 +118,14 @@ int sampler_handles(const std::filesystem::path& directory) {
+         CloseHandle(worker);
+     }
+     CloseHandle(parked.release);
+-    const auto retire_start = hot_ranks.load(relaxed);
+-    const bool ticked = wait_for([&] { return hot_ranks.load(relaxed) >= retire_start + 2; });
+-    const bool resampled = ticked && sample(retired);
++    const bool resampled = sample_retirement([&] { return hot_ranks.load(relaxed); },
++                                             [&] { return sample(retired); });
+     const auto before = baseline.types[thread_handle_type];
+     const auto during = live.types[thread_handle_type];
+     const auto after = retired.types[thread_handle_type];
+-    std::printf("Thread handles baseline=%lu live=%lu (includes %zu fixture handles) retired=%lu dead=%lu\n",
+-                before, during, workers.size(), after, retired.thread_dead);
++    std::printf("Thread handles baseline=%lu live=%lu (includes %zu fixture handles) ", before, during, workers.size());
++    if (resampled) std::printf("retired=%lu dead=%lu\n", after, retired.thread_dead);
++    else std::puts("retired=absent dead=absent");
+     constexpr unsigned max_targets = offcpu_threads + run_threads + hot_max_k;
+     constexpr unsigned slack = 3; // sampler thread, possible main-thread role, transient enumeration handle
+     sampler_stop.store(true, relaxed);
